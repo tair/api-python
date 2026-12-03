@@ -7,3 +7,55 @@
 from django.test import TestCase
 
 # Create your tests here.
+
+
+from django.test import SimpleTestCase
+
+from subscription.controls import SubscriptionControl
+
+
+class GetFilteredUriTest(SimpleTestCase):
+    """Cache key for the 24-hour "already paid" check (POL-327)."""
+
+    def key(self, uri):
+        return SubscriptionControl.get_filtered_uri(uri)
+
+    def test_jbrowse2_views_share_one_key(self):
+        slim = 'https://jbrowse2.arabidopsis.org/?assembly=Col-CC&loc=Chr1:1..2000&tracks=a,b'
+        full = 'https://jbrowse2.arabidopsis.org/?assembly=Col-CC&loc=Chr5:9..99&tracks=a&tracklist=true'
+        for uri in (slim, full, 'https://jbrowse2.arabidopsis.org/index.html',
+                    'https://jbrowse2.arabidopsis.org/', 'https://jbrowse2.arabidopsis.org'):
+            self.assertEqual(self.key(uri), 'https://jbrowse2.arabidopsis.org/')
+
+    def test_jbrowse2_sandbox_has_its_own_key(self):
+        self.assertEqual(self.key('https://jbrowse2-sandbox.arabidopsis.org/?loc=Chr1:1..2'),
+                         'https://jbrowse2-sandbox.arabidopsis.org/')
+
+    def test_seqviewer_https_and_http(self):
+        for uri, expected in (
+                ('https://seqviewer.arabidopsis.org/?action=accession&type=gene&id=1',
+                 'https://seqviewer.arabidopsis.org/'),
+                ('https://seqviewer.arabidopsis.org/servlets/sv?action=accession&type=locus&id=2',
+                 'https://seqviewer.arabidopsis.org/'),
+                ('http://seqviewer.arabidopsis.org/servlets/sv?action=accession',
+                 'http://seqviewer.arabidopsis.org/'),
+                ('https://seqviewer-test.arabidopsis.org/?action=accession',
+                 'https://seqviewer-test.arabidopsis.org/')):
+            self.assertEqual(self.key(uri), expected)
+
+    def test_other_hosts_not_grouped(self):
+        # JBrowse 1 index pages and look-alike hosts keep their full URI
+        for uri in ('https://jbrowse.arabidopsis.org/index.html?data=Araport11&loc=Chr1',
+                    'https://jbrowse2.arabidopsis.org.example.com/?loc=Chr1',
+                    'https://www.arabidopsis.org/locus?name=AT1G01010&ref=https://jbrowse2.arabidopsis.org/'):
+            self.assertEqual(self.key(uri), uri)
+
+    def test_existing_sub_checks_unchanged(self):
+        self.assertEqual(
+            self.key('https://jbrowse.arabidopsis.org/Araport11/tracks.conf?x=1'),
+            'https://jbrowse.arabidopsis.org/Araport11/tracks.conf')
+        self.assertEqual(
+            self.key('https://www.arabidopsis.org/api/search/annotation?q=abc'),
+            'https://www.arabidopsis.org/api/search/annotation')
+        self.assertEqual(self.key('https://www.arabidopsis.org/api/detail/locus?key=1'),
+                         'https://www.arabidopsis.org/api/detail/locus?key=1')

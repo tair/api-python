@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import pytz
 from dateutil.parser import parse
 import json
+import re
 import string
 from django.utils import timezone
 from django.db import transaction
@@ -210,11 +211,24 @@ class SubscriptionControl():
 
         return (subscription, transactionType, transactionStartDate, transactionEndDate)
     
+    # Tools where every request within 24 hours costs one unit in total, whatever
+    # the query string: each SeqViewer accession and each JBrowse 2 locus view
+    # (slim or full screen) is its own URL, but should not each cost a unit.
+    # Matches http or https, with or without the trailing slash.
+    GROUPED_TOOL_HOSTS = re.compile(
+        r'^((?:https?://)?(?:seqviewer(?:-test)?|jbrowse2(?:-sandbox)?)\.arabidopsis\.org)(?=[/?#]|$)')
+
     @staticmethod
     def get_filtered_uri(full_uri):
-        # if the full_uri contains /Araport11/tracks.conf, return "<base_uri>/Araport11/tracks.conf"
-        # otherwise, return the full uri
-        sub_checks = ['/Araport11/tracks.conf', 'http://seqviewer-test.arabidopsis.org/', 'http://seqviewer.arabidopsis.org/', '/servlets/mapper', '/cgi-bin/gb2/gbrowse/', '/api/search/annotation']
+        # Returns the key used for the 24-hour "already paid" cache (UserTrackPages):
+        # - SeqViewer and JBrowse 2 URLs collapse to "<scheme>://<host>/"
+        # - URLs containing one of sub_checks collapse to "<base_uri><sub_check>",
+        #   e.g. "<base_uri>/Araport11/tracks.conf"
+        # - otherwise, the full uri
+        tool_host = SubscriptionControl.GROUPED_TOOL_HOSTS.match(full_uri)
+        if tool_host:
+            return tool_host.group(1) + '/'
+        sub_checks = ['/Araport11/tracks.conf', '/servlets/mapper', '/cgi-bin/gb2/gbrowse/', '/api/search/annotation']
         for sub_check in sub_checks:
             if sub_check in full_uri:
                 base_path = full_uri.split(sub_check)[0]  # Remove everything after 'sub_check'
