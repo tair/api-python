@@ -45,8 +45,9 @@ PATTERN_FIXES = [
 
 SUBSCRIBER_FILE = r'api/download-files/download\?filePath=Subscriber_Data_Releases(?:%2F|/)TAIR_Data_\d+(?:%2F|/)'
 ALLELE_PHENOTYPE_PATTERN = SUBSCRIBER_FILE + r'Locus_Allele_Phenotype_'
-# Charge the same units as the sibling Locus_Germplasm_Phenotype file
-GERMPLASM_PHENOTYPE_PATTERN = SUBSCRIBER_FILE + r'Locus_Germplasm_Phenotype_*'
+# Charge the same units as the sibling Locus_Germplasm_Phenotype file's TAIR Paid rule,
+# found by this text in its pattern (whatever the rest of the stored pattern says)
+GERMPLASM_PHENOTYPE_FILE = 'Locus_Germplasm_Phenotype_'
 
 PARTNER_ID = 'tair'
 PAID = 'Paid'
@@ -66,30 +67,43 @@ def replace_patterns(apps, pairs):
         print('  UriPattern %s: %d row(s) -> %s' % (old, changed, new))
 
 
-def add_allele_phenotype_rule(apps):
+def tair_paid_setup(apps):
+    """(partner, Paid access type), or None where TAIR is not loaded (e.g. an empty test DB)."""
+    partner = apps.get_model('partner', 'Partner').objects.filter(partnerId=PARTNER_ID).first()
+    paid = apps.get_model('authorization', 'AccessType').objects.filter(name=PAID).first()
+    if partner is None or paid is None:
+        return None
+    return partner, paid
+
+
+def germplasm_phenotype_units(apps):
+    """Units of the TAIR Paid Locus_Germplasm_Phenotype rule.
+
+    Raises rather than let allele downloads fall back to the default of 1 unit.
+    """
+    PremiumUsageUnits = apps.get_model('subscription', 'PremiumUsageUnits')
+    germplasm = tair_paid_patterns(apps).filter(pattern__contains=GERMPLASM_PHENOTYPE_FILE)
+    rows = list(germplasm.values_list('patternId', 'pattern'))
+    units = set(PremiumUsageUnits.objects.filter(
+        pattern_object__in=[pattern_id for pattern_id, _ in rows]).values_list('units_consumed', flat=True))
+    if len(units) != 1:
+        raise RuntimeError(
+            'POL-327: expected one units value for the TAIR Paid %s rule, found %s '
+            '(patterns: %s). Fix its PremiumUsageUnits row, then rerun this migration; '
+            'nothing was changed.' % (GERMPLASM_PHENOTYPE_FILE, sorted(units) or 'none', rows or 'none'))
+    return units.pop()
+
+
+def add_allele_phenotype_rule(apps, units):
     UriPattern = apps.get_model('authorization', 'UriPattern')
     AccessRule = apps.get_model('authorization', 'AccessRule')
-    AccessType = apps.get_model('authorization', 'AccessType')
-    Partner = apps.get_model('partner', 'Partner')
     PremiumUsageUnits = apps.get_model('subscription', 'PremiumUsageUnits')
 
-    partner = Partner.objects.filter(partnerId=PARTNER_ID).first()
-    paid = AccessType.objects.filter(name=PAID).first()
-    if partner is None or paid is None:
-        print('  No tair partner or Paid access type; Locus_Allele_Phenotype rule not added')
-        return
-    if tair_paid_patterns(apps).filter(pattern=ALLELE_PHENOTYPE_PATTERN).exists():
-        print('  Locus_Allele_Phenotype rule already exists')
-        return
-
+    partner, paid = tair_paid_setup(apps)
     pattern = UriPattern.objects.create(pattern=ALLELE_PHENOTYPE_PATTERN)
     AccessRule.objects.create(patternId=pattern, accessTypeId=paid, partnerId=partner)
-    sibling = PremiumUsageUnits.objects.filter(
-        pattern_object__pattern=GERMPLASM_PHENOTYPE_PATTERN).first()
-    if sibling is not None:
-        PremiumUsageUnits.objects.create(pattern_object=pattern, units_consumed=sibling.units_consumed)
-    print('  Added Locus_Allele_Phenotype rule, patternId %d, units %s'
-          % (pattern.patternId, sibling.units_consumed if sibling else 'default (1)'))
+    PremiumUsageUnits.objects.create(pattern_object=pattern, units_consumed=units)
+    print('  Added Locus_Allele_Phenotype rule, patternId %d, units %s' % (pattern.patternId, units))
 
 
 def remove_allele_phenotype_rule(apps):
@@ -104,8 +118,18 @@ def remove_allele_phenotype_rule(apps):
 
 def forwards(apps, schema_editor):
     print('')
+    if tair_paid_setup(apps) is None:
+        print('  No tair partner or Paid access type; nothing to fix')
+        return
+    if tair_paid_patterns(apps).filter(pattern=ALLELE_PHENOTYPE_PATTERN).exists():
+        print('  Locus_Allele_Phenotype rule already exists')
+        units = None
+    else:
+        # Checked before any change, so a missing germplasm rule leaves the database as it was
+        units = germplasm_phenotype_units(apps)
     replace_patterns(apps, PATTERN_FIXES)
-    add_allele_phenotype_rule(apps)
+    if units is not None:
+        add_allele_phenotype_rule(apps, units)
 
 
 def backwards(apps, schema_editor):

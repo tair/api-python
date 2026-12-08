@@ -214,20 +214,26 @@ class SubscriptionControl():
     # Tools where every request within 24 hours costs one unit in total, whatever
     # the query string: each SeqViewer accession and each JBrowse 2 locus view
     # (slim or full screen) is its own URL, but should not each cost a unit.
+    # Only URLs shaped like the paid views (the POL-327 TAIR Paid UriPatterns) are
+    # grouped; static assets and config files (e.g. /main.js) keep their full URI,
+    # so a request for one cannot fill the key that a paid view later checks.
     # Matches http or https, with or without the trailing slash.
-    GROUPED_TOOL_HOSTS = re.compile(
-        r'^((?:https?://)?(?:seqviewer(?:-test)?|jbrowse2(?:-sandbox)?)\.arabidopsis\.org)(?=[/?#]|$)')
+    GROUPED_TOOL_VIEWS = re.compile(r'''
+        ^((?:https?://)?
+          (?:seqviewer(?:-test)?\.arabidopsis\.org(?=/(?:servlets/sv)?\?action=)
+            |jbrowse2(?:-sandbox)?\.arabidopsis\.org(?=(?:/(?:index\.html)?)?(?:[?\#]|$))))
+        ''', re.VERBOSE)
 
     @staticmethod
     def get_filtered_uri(full_uri):
         # Returns the key used for the 24-hour "already paid" cache (UserTrackPages):
-        # - SeqViewer and JBrowse 2 URLs collapse to "<scheme>://<host>/"
+        # - SeqViewer and JBrowse 2 views collapse to "<scheme>://<host>/"
         # - URLs containing one of sub_checks collapse to "<base_uri><sub_check>",
         #   e.g. "<base_uri>/Araport11/tracks.conf"
         # - otherwise, the full uri
-        tool_host = SubscriptionControl.GROUPED_TOOL_HOSTS.match(full_uri)
-        if tool_host:
-            return tool_host.group(1) + '/'
+        tool_view = SubscriptionControl.GROUPED_TOOL_VIEWS.match(full_uri)
+        if tool_view:
+            return tool_view.group(1) + '/'
         sub_checks = ['/Araport11/tracks.conf', '/servlets/mapper', '/cgi-bin/gb2/gbrowse/', '/api/search/annotation']
         for sub_check in sub_checks:
             if sub_check in full_uri:

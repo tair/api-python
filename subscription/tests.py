@@ -43,6 +43,18 @@ class GetFilteredUriTest(SimpleTestCase):
                  'https://seqviewer-test.arabidopsis.org/')):
             self.assertEqual(self.key(uri), expected)
 
+    def test_static_assets_not_grouped(self):
+        # Assets and config files must not fill the key a paid view checks
+        for uri in ('https://jbrowse2.arabidopsis.org/main.js',
+                    'https://jbrowse2.arabidopsis.org/config.json',
+                    'https://jbrowse2.arabidopsis.org/static/js/1.chunk.js?v=2',
+                    'https://jbrowse2-sandbox.arabidopsis.org/config.json',
+                    'https://seqviewer.arabidopsis.org/css/sv.css',
+                    'http://seqviewer.arabidopsis.org/js/sv.js',
+                    'https://seqviewer.arabidopsis.org/servlets/sv',
+                    'https://seqviewer-test.arabidopsis.org/'):
+            self.assertEqual(self.key(uri), uri)
+
     def test_other_hosts_not_grouped(self):
         # JBrowse 1 index pages and look-alike hosts keep their full URI
         for uri in ('https://jbrowse.arabidopsis.org/index.html?data=Araport11&loc=Chr1',
