@@ -215,26 +215,30 @@ class SubscriptionControl():
     # the query string: each SeqViewer accession and each JBrowse 2 locus view
     # (slim or full screen) is its own URL, but should not each cost a unit.
     # Only URLs shaped like the paid views (the POL-327 TAIR Paid UriPatterns) are
-    # grouped; static assets and config files (e.g. /main.js) keep their full URI,
-    # so a request for one cannot fill the key that a paid view later checks.
-    # http, https and scheme-less URLs of one host share one key (always https), with
-    # or without the trailing slash.
+    # grouped; static assets, config files (e.g. /main.js) and the SeqViewer root
+    # keep their full URI, so a request for one cannot fill the key that a paid view
+    # later checks. Each key is itself a paid-view URL ("https://<host>/?action=" for
+    # SeqViewer, "https://<host>/" for JBrowse 2), so no ungrouped URI can equal it.
+    # http, https and scheme-less URLs of one host share one key.
     GROUPED_TOOL_VIEWS = re.compile(r'''
         ^(?:https?://)?
-         ((?:seqviewer(?:-test)?\.arabidopsis\.org(?=/(?:servlets/sv)?\?action=)
-            |jbrowse2(?:-sandbox)?\.arabidopsis\.org(?=(?:/(?:index\.html)?)?(?:[?\#]|$))))
+         (?:(?P<seqviewer>seqviewer(?:-test)?\.arabidopsis\.org)(?=/(?:servlets/sv)?\?action=)
+           |(?P<jbrowse2>jbrowse2(?:-sandbox)?\.arabidopsis\.org)(?=(?:/(?:index\.html)?)?(?:[?\#]|$)))
         ''', re.VERBOSE)
 
     @staticmethod
     def get_filtered_uri(full_uri):
         # Returns the key used for the 24-hour "already paid" cache (UserTrackPages):
-        # - SeqViewer and JBrowse 2 views collapse to "https://<host>/"
+        # - SeqViewer views collapse to "https://<host>/?action=", JBrowse 2 views
+        #   to "https://<host>/"
         # - URLs containing one of sub_checks collapse to "<base_uri><sub_check>",
         #   e.g. "<base_uri>/Araport11/tracks.conf"
         # - otherwise, the full uri
         tool_view = SubscriptionControl.GROUPED_TOOL_VIEWS.match(full_uri)
         if tool_view:
-            return 'https://' + tool_view.group(1) + '/'
+            if tool_view.group('seqviewer'):
+                return 'https://' + tool_view.group('seqviewer') + '/?action='
+            return 'https://' + tool_view.group('jbrowse2') + '/'
         sub_checks = ['/Araport11/tracks.conf', '/servlets/mapper', '/cgi-bin/gb2/gbrowse/', '/api/search/annotation']
         for sub_check in sub_checks:
             if sub_check in full_uri:

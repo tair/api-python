@@ -43,7 +43,7 @@ PATTERN_FIXES = [
     # JBrowse 2: the slim view on Locus/Gene pages, the full-screen view and the entry pages;
     # static assets and config files stay free
     (r'jbrowse2(-sandbox)?\.arabidopsis\.org/index.html',
-     r'jbrowse2(-sandbox)?\.arabidopsis\.org(/(index\.html)?)?(\?|$)'),
+     r'jbrowse2(-sandbox)?\.arabidopsis\.org(/(index\.html)?)?(\?|#|$)'),
     # PhyloGenes: accept the old hosts and the same-origin paths from PHG-380
     (r'phylogenes-api.arabidopsis.org/api/panther/search',
      r'phylogenes(-api)?(-sandbox)?\.arabidopsis\.org/api/panther/search'),
