@@ -17,9 +17,15 @@ A pattern row that other rules (another partner or access type) also use is not
 changed for them: the TAIR Paid rules move to a copy of the row with the fixed text.
 
 Unapplying this migration leaves the data unchanged (see backwards). To undo by
-hand: set each fixed pattern of a TAIR Paid rule back to its PATTERN_FIXES original,
-and delete the Locus_Allele_Phenotype UriPattern with its AccessRule and
-PremiumUsageUnits rows if this migration added it (its output names the patternId).
+hand, use only the patternIds this migration's output names, and only while each
+row still has the text the migration gave it (never other rows, which may have
+been fixed or loaded by hand):
+- "patternId N: updated": set row N back to its PATTERN_FIXES original.
+- "patternId N: ... moved to new patternId M": point the TAIR Paid AccessRules on
+  row M back to row N, then delete row M and its PremiumUsageUnits.
+- "Added Locus_Allele_Phenotype rule, patternId N": delete row N with its
+  AccessRule and PremiumUsageUnits rows. Nothing to do if the output said the
+  rule already existed.
 
 Deploy together with the get_filtered_uri change in subscription/controls.py,
 which keeps SeqViewer and JBrowse 2 at one unit per 24 hours for individual
