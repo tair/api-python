@@ -13,6 +13,14 @@ differ between databases reloaded from uri_patterns.csv. A database whose rows
 were already changed by hand is left alone. Test hosts (-test, -sandbox) still
 match, so the rules can be checked on UAT.
 
+A pattern row that other rules (another partner or access type) also use is not
+changed for them: the TAIR Paid rules move to a copy of the row with the fixed text.
+
+Unapplying this migration leaves the data unchanged (see backwards). To undo by
+hand: set each fixed pattern of a TAIR Paid rule back to its PATTERN_FIXES original,
+and delete the Locus_Allele_Phenotype UriPattern with its AccessRule and
+PremiumUsageUnits rows if this migration added it (its output names the patternId).
+
 Deploy together with the get_filtered_uri change in subscription/controls.py,
 which keeps SeqViewer and JBrowse 2 at one unit per 24 hours for individual
 subscribers.
@@ -53,18 +61,43 @@ PARTNER_ID = 'tair'
 PAID = 'Paid'
 
 
+def tair_paid_rules(apps):
+    return apps.get_model('authorization', 'AccessRule').objects.filter(
+        partnerId=PARTNER_ID, accessTypeId__name=PAID)
+
+
 def tair_paid_patterns(apps):
-    AccessRule = apps.get_model('authorization', 'AccessRule')
     return apps.get_model('authorization', 'UriPattern').objects.filter(
-        patternId__in=AccessRule.objects.filter(
-            partnerId=PARTNER_ID, accessTypeId__name=PAID).values('patternId'))
+        patternId__in=tair_paid_rules(apps).values('patternId'))
+
+
+def fix_pattern(apps, row, new):
+    """Point the TAIR Paid rules of UriPattern `row` at the text `new`.
+
+    A row that only TAIR Paid rules use is updated in place. A row that other rules
+    (another partner or access type) also use is left as it is for them: the TAIR Paid
+    rules move to a copy with the new text and a copy of the row's PremiumUsageUnits.
+    """
+    UriPattern = apps.get_model('authorization', 'UriPattern')
+    AccessRule = apps.get_model('authorization', 'AccessRule')
+    PremiumUsageUnits = apps.get_model('subscription', 'PremiumUsageUnits')
+    paid_rule_ids = list(tair_paid_rules(apps).filter(patternId=row).values_list('accessRuleId', flat=True))
+    if not AccessRule.objects.filter(patternId=row).exclude(accessRuleId__in=paid_rule_ids).exists():
+        UriPattern.objects.filter(patternId=row.patternId).update(pattern=new)
+        return 'updated'
+    copy = UriPattern.objects.create(pattern=new, redirectUri=row.redirectUri)
+    AccessRule.objects.filter(accessRuleId__in=paid_rule_ids).update(patternId=copy)
+    for units in PremiumUsageUnits.objects.filter(pattern_object=row):
+        PremiumUsageUnits.objects.create(pattern_object=copy, units_consumed=units.units_consumed)
+    return 'shared with other rules, TAIR Paid rules moved to new patternId %d' % copy.patternId
 
 
 def replace_patterns(apps, pairs):
-    patterns = tair_paid_patterns(apps)
     for old, new in pairs:
-        changed = patterns.filter(pattern=old).update(pattern=new)
-        print('  UriPattern %s: %d row(s) -> %s' % (old, changed, new))
+        rows = list(tair_paid_patterns(apps).filter(pattern=old))
+        print('  UriPattern %s: %d row(s) -> %s' % (old, len(rows), new))
+        for row in rows:
+            print('    patternId %d: %s' % (row.patternId, fix_pattern(apps, row, new)))
 
 
 def tair_paid_setup(apps):
@@ -79,19 +112,23 @@ def tair_paid_setup(apps):
 def germplasm_phenotype_units(apps):
     """Units of the TAIR Paid Locus_Germplasm_Phenotype rule.
 
-    Raises rather than let allele downloads fall back to the default of 1 unit.
+    Every matching pattern must have exactly one PremiumUsageUnits row, all with the
+    same value; otherwise this raises rather than let allele downloads be charged
+    differently from germplasm downloads.
     """
     PremiumUsageUnits = apps.get_model('subscription', 'PremiumUsageUnits')
-    germplasm = tair_paid_patterns(apps).filter(pattern__contains=GERMPLASM_PHENOTYPE_FILE)
-    rows = list(germplasm.values_list('patternId', 'pattern'))
-    units = set(PremiumUsageUnits.objects.filter(
-        pattern_object__in=[pattern_id for pattern_id, _ in rows]).values_list('units_consumed', flat=True))
-    if len(units) != 1:
+    rows = list(tair_paid_patterns(apps).filter(pattern__contains=GERMPLASM_PHENOTYPE_FILE)
+                .values_list('patternId', 'pattern'))
+    units_by_pattern = dict((pattern_id, sorted(PremiumUsageUnits.objects.filter(
+        pattern_object=pattern_id).values_list('units_consumed', flat=True))) for pattern_id, _ in rows)
+    values = set(units for found in units_by_pattern.values() for units in found)
+    if not rows or any(len(found) != 1 for found in units_by_pattern.values()) or len(values) != 1:
         raise RuntimeError(
-            'POL-327: expected one units value for the TAIR Paid %s rule, found %s '
-            '(patterns: %s). Fix its PremiumUsageUnits row, then rerun this migration; '
-            'nothing was changed.' % (GERMPLASM_PHENOTYPE_FILE, sorted(units) or 'none', rows or 'none'))
-    return units.pop()
+            'POL-327: each TAIR Paid %s pattern needs one PremiumUsageUnits row, all with the same '
+            'units; found %s (patterns: %s). Fix the PremiumUsageUnits rows, then rerun this '
+            'migration; nothing was changed.'
+            % (GERMPLASM_PHENOTYPE_FILE, units_by_pattern or 'no pattern', rows or 'none'))
+    return values.pop()
 
 
 def add_allele_phenotype_rule(apps, units):
@@ -104,16 +141,6 @@ def add_allele_phenotype_rule(apps, units):
     AccessRule.objects.create(patternId=pattern, accessTypeId=paid, partnerId=partner)
     PremiumUsageUnits.objects.create(pattern_object=pattern, units_consumed=units)
     print('  Added Locus_Allele_Phenotype rule, patternId %d, units %s' % (pattern.patternId, units))
-
-
-def remove_allele_phenotype_rule(apps):
-    AccessRule = apps.get_model('authorization', 'AccessRule')
-    PremiumUsageUnits = apps.get_model('subscription', 'PremiumUsageUnits')
-    patterns = tair_paid_patterns(apps).filter(pattern=ALLELE_PHENOTYPE_PATTERN)
-    ids = list(patterns.values_list('patternId', flat=True))
-    PremiumUsageUnits.objects.filter(pattern_object__in=ids).delete()
-    AccessRule.objects.filter(patternId__in=ids).delete()
-    apps.get_model('authorization', 'UriPattern').objects.filter(patternId__in=ids).delete()
 
 
 def forwards(apps, schema_editor):
@@ -133,9 +160,13 @@ def forwards(apps, schema_editor):
 
 
 def backwards(apps, schema_editor):
+    # The data is left as it is. The forward step skips rows that were already fixed
+    # or loaded by hand, and nothing records which rows it changed, so a data rollback
+    # could not tell its own changes from those and would put the broken patterns
+    # back or delete hand-loaded rules. Undo by hand if ever needed (see the module
+    # docstring); unapplying only marks the migration as not applied.
     print('')
-    remove_allele_phenotype_rule(apps)
-    replace_patterns(apps, [(new, old) for old, new in PATTERN_FIXES])
+    print('  POL-327 data left unchanged; see the 0004 migration docstring to undo by hand')
 
 
 class Migration(migrations.Migration):

@@ -38,10 +38,16 @@ class GetFilteredUriTest(SimpleTestCase):
                 ('https://seqviewer.arabidopsis.org/servlets/sv?action=accession&type=locus&id=2',
                  'https://seqviewer.arabidopsis.org/'),
                 ('http://seqviewer.arabidopsis.org/servlets/sv?action=accession',
-                 'http://seqviewer.arabidopsis.org/'),
+                 'https://seqviewer.arabidopsis.org/'),
                 ('https://seqviewer-test.arabidopsis.org/?action=accession',
                  'https://seqviewer-test.arabidopsis.org/')):
             self.assertEqual(self.key(uri), expected)
+
+    def test_scheme_does_not_split_the_key(self):
+        for host in ('jbrowse2.arabidopsis.org', 'seqviewer.arabidopsis.org'):
+            query = '/?loc=Chr1:1..2' if host.startswith('jbrowse2') else '/?action=accession'
+            keys = set(self.key(scheme + host + query) for scheme in ('https://', 'http://', ''))
+            self.assertEqual(keys, set(['https://' + host + '/']))
 
     def test_static_assets_not_grouped(self):
         # Assets and config files must not fill the key a paid view checks
