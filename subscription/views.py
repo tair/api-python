@@ -1188,16 +1188,19 @@ def get_usage_units(url, partner_id=None):
 
     uri_pattern_object = None
     #gets a paid page value from table using "Paid" string instead of id of 1
-    # POL-327: only the partner's own Paid rules decide the units, and an empty pattern
-    # (which matches every URL, e.g. a partner whose whole site is paid) never does.
-    # Otherwise another partner's rule could match first and the default unit applies.
-    # Both conditions are in one filter() so they must hold for the same AccessRule.
+    # POL-327: only the partner's own Paid rules decide the units; otherwise another
+    # partner's rule could match first (an empty pattern matches every URL) and its units
+    # or the default unit would apply. Both conditions are in one filter() so they must
+    # hold for the same AccessRule. The partner's own empty pattern (its whole site is
+    # paid) still counts, but is tried last so its specific patterns win.
     if partner_id:
-        paid_patterns = UriPattern.objects.filter(
-            accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE, accessrule__partnerId=partner_id)
+        paid_patterns = sorted(
+            UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE,
+                                      accessrule__partnerId=partner_id).distinct(),
+            key=lambda pattern: pattern.pattern == '')
     else:
-        paid_patterns = UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE)
-    paid_patterns = paid_patterns.exclude(pattern='').distinct()
+        paid_patterns = UriPattern.objects.filter(
+            accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE).exclude(pattern='').distinct()
 
     # Step 1: Attempt to find a match in UriPattern table using regex matching
     for pattern_entry in paid_patterns:
@@ -1286,7 +1289,9 @@ class Decrement(APIView):
         complete_uri = request.GET.get('uri')
         partner_id = request.GET.get('partner_id')
 
-        if not all([party_id, complete_uri]):
+        # partner_id is required, as in CheckLimit, so the units deducted are the units
+        # CheckLimit approved (the proxy sends it on both calls)
+        if not all([party_id, complete_uri, partner_id]):
             return Response({"error": "Missing required parameters"}, status=status.HTTP_400_BAD_REQUEST)
 
         units_required = get_usage_units(complete_uri, partner_id)
