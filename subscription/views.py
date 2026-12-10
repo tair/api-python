@@ -1183,12 +1183,18 @@ class UsageTierPayment(APIView):
     
     # return 1  # Default to 1 unit if not found in PremiumUsageUnits
 
-def get_usage_units(url):
+def get_usage_units(url, partner_id=None):
     # logger.debug("get_usage_units_from_uri_pattern: %s" % url)
 
     uri_pattern_object = None
     #gets a paid page value from table using "Paid" string instead of id of 1
     paid_patterns = UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE)
+    # POL-327: only the partner's own Paid rules decide the units, and an empty pattern
+    # (which matches every URL, e.g. a partner whose whole site is paid) never does.
+    # Otherwise another partner's rule could match first and the default unit applies.
+    if partner_id:
+        paid_patterns = paid_patterns.filter(accessrule__partnerId=partner_id)
+    paid_patterns = paid_patterns.exclude(pattern='').distinct()
 
     # Step 1: Attempt to find a match in UriPattern table using regex matching
     for pattern_entry in paid_patterns:
@@ -1231,7 +1237,7 @@ class CheckLimit(APIView):
         if not all([party_id, complete_uri, partnerId]):
             return Response({"error": "Missing required parameters"}, status=status.HTTP_400_BAD_REQUEST)
 
-        units_required = get_usage_units(complete_uri)
+        units_required = get_usage_units(complete_uri, partnerId)
         # logger.debug("units_required: " + str(units_required))
         try:
             limit_value_object = LimitValue.objects.filter(partnerId=partnerId).first()
@@ -1275,11 +1281,12 @@ class Decrement(APIView):
     def post(self, request):
         party_id = request.GET.get('party_id')
         complete_uri = request.GET.get('uri')
+        partner_id = request.GET.get('partner_id')
 
         if not all([party_id, complete_uri]):
             return Response({"error": "Missing required parameters"}, status=status.HTTP_400_BAD_REQUEST)
 
-        units_required = get_usage_units(complete_uri)
+        units_required = get_usage_units(complete_uri, partner_id)
 
         try:
             user_bucket = UserBucketUsage.objects.get(partyId_id=party_id)
