@@ -1188,12 +1188,15 @@ def get_usage_units(url, partner_id=None):
 
     uri_pattern_object = None
     #gets a paid page value from table using "Paid" string instead of id of 1
-    paid_patterns = UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE)
     # POL-327: only the partner's own Paid rules decide the units, and an empty pattern
     # (which matches every URL, e.g. a partner whose whole site is paid) never does.
     # Otherwise another partner's rule could match first and the default unit applies.
+    # Both conditions are in one filter() so they must hold for the same AccessRule.
     if partner_id:
-        paid_patterns = paid_patterns.filter(accessrule__partnerId=partner_id)
+        paid_patterns = UriPattern.objects.filter(
+            accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE, accessrule__partnerId=partner_id)
+    else:
+        paid_patterns = UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE)
     paid_patterns = paid_patterns.exclude(pattern='').distinct()
 
     # Step 1: Attempt to find a match in UriPattern table using regex matching
@@ -1211,7 +1214,7 @@ def get_usage_units(url, partner_id=None):
 
     # If no match is found in UriPattern table, return 0
     if not uri_pattern_object:
-        logger.debug("No matching pattern found in UriPattern table: %s" % pattern_entry.pattern)
+        logger.debug("No matching Paid pattern found in UriPattern table: %s" % url)
         return FREE_ACCESS_UNIT
 
     # Step 2: Look up usage units from PremiumUsageUnits using the found UriPattern entry
