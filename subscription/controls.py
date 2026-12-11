@@ -249,10 +249,9 @@ class SubscriptionControl():
     @staticmethod
     def checkTrackingPage(partyId, uri):
         current_time = datetime.now()
-        trackPagesSet = UserTrackPages.objects.all().filter(partyId=partyId, uri=uri)
-        if len(trackPagesSet) == 0:
+        track_page = UserTrackPages.objects.filter(partyId=partyId, uri=uri).order_by('-timestamp').first()
+        if track_page is None:
             return "New"
-        track_page = trackPagesSet.latest('timestamp')
         # Convert track_page.timestamp to naive datetime
         timestamp_native = track_page.timestamp.replace(tzinfo=None)
         if current_time - timestamp_native <= timedelta(hours=24):
@@ -262,8 +261,8 @@ class SubscriptionControl():
     @staticmethod
     def cacheNewTrackingPage(partyId, uri):
         current_time = datetime.now()
-        trackPagesSet = UserTrackPages.objects.all().filter(partyId=partyId, uri=uri)
-        if len(trackPagesSet) == 0:
+        track_page = UserTrackPages.objects.filter(partyId=partyId, uri=uri).order_by('-timestamp').first()
+        if track_page is None:
             trackPage = UserTrackPages()
             trackPage.partyId = partyId
             trackPage.uri = uri
@@ -271,7 +270,6 @@ class SubscriptionControl():
             trackPage.save()             
             return "Added"
         else:
-            track_page = trackPagesSet.latest('timestamp')
             timestamp_native = track_page.timestamp.replace(tzinfo=None)
             if current_time - timestamp_native <= timedelta(hours=24):
                 return "Already Added"

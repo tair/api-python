@@ -16,7 +16,7 @@ class NumericField(models.Field):
 
 class UserTrackPages(models.Model):
     userTrackPagesId = models.AutoField(primary_key=True)
-    partyId = models.IntegerField(null=False)
+    partyId = models.IntegerField(null=False, db_index=True)
     uri = models.CharField(max_length=2000)
     timestamp = models.DateTimeField(null=False)
 
