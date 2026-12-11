@@ -1183,12 +1183,24 @@ class UsageTierPayment(APIView):
     
     # return 1  # Default to 1 unit if not found in PremiumUsageUnits
 
-def get_usage_units(url):
+def get_usage_units(url, partner_id=None):
     # logger.debug("get_usage_units_from_uri_pattern: %s" % url)
 
     uri_pattern_object = None
     #gets a paid page value from table using "Paid" string instead of id of 1
-    paid_patterns = UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE)
+    # POL-327: only the partner's own Paid rules decide the units; otherwise another
+    # partner's rule could match first (an empty pattern matches every URL) and its units
+    # or the default unit would apply. Both conditions are in one filter() so they must
+    # hold for the same AccessRule. The partner's own empty pattern (its whole site is
+    # paid) still counts, but is tried last so its specific patterns win.
+    if partner_id:
+        paid_patterns = sorted(
+            UriPattern.objects.filter(accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE,
+                                      accessrule__partnerId=partner_id).distinct(),
+            key=lambda pattern: pattern.pattern == '')
+    else:
+        paid_patterns = UriPattern.objects.filter(
+            accessrule__accessTypeId__name=PAID_ACCESS_DB_VALUE).exclude(pattern='').distinct()
 
     # Step 1: Attempt to find a match in UriPattern table using regex matching
     for pattern_entry in paid_patterns:
@@ -1205,7 +1217,7 @@ def get_usage_units(url):
 
     # If no match is found in UriPattern table, return 0
     if not uri_pattern_object:
-        logger.debug("No matching pattern found in UriPattern table: %s" % pattern_entry.pattern)
+        logger.debug("No matching Paid pattern found in UriPattern table: %s" % url)
         return FREE_ACCESS_UNIT
 
     # Step 2: Look up usage units from PremiumUsageUnits using the found UriPattern entry
@@ -1231,7 +1243,7 @@ class CheckLimit(APIView):
         if not all([party_id, complete_uri, partnerId]):
             return Response({"error": "Missing required parameters"}, status=status.HTTP_400_BAD_REQUEST)
 
-        units_required = get_usage_units(complete_uri)
+        units_required = get_usage_units(complete_uri, partnerId)
         # logger.debug("units_required: " + str(units_required))
         try:
             limit_value_object = LimitValue.objects.filter(partnerId=partnerId).first()
@@ -1275,11 +1287,14 @@ class Decrement(APIView):
     def post(self, request):
         party_id = request.GET.get('party_id')
         complete_uri = request.GET.get('uri')
+        partner_id = request.GET.get('partner_id')
 
-        if not all([party_id, complete_uri]):
+        # partner_id is required, as in CheckLimit, so the units deducted are the units
+        # CheckLimit approved (the proxy sends it on both calls)
+        if not all([party_id, complete_uri, partner_id]):
             return Response({"error": "Missing required parameters"}, status=status.HTTP_400_BAD_REQUEST)
 
-        units_required = get_usage_units(complete_uri)
+        units_required = get_usage_units(complete_uri, partner_id)
 
         try:
             user_bucket = UserBucketUsage.objects.get(partyId_id=party_id)

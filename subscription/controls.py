@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import pytz
 from dateutil.parser import parse
 import json
+import re
 import string
 from django.utils import timezone
 from django.db import transaction
@@ -210,11 +211,35 @@ class SubscriptionControl():
 
         return (subscription, transactionType, transactionStartDate, transactionEndDate)
     
+    # Tools where every request within 24 hours costs one unit in total, whatever
+    # the query string: each SeqViewer accession and each JBrowse 2 locus view
+    # (slim or full screen) is its own URL, but should not each cost a unit.
+    # Only URLs shaped like the paid views (the POL-327 TAIR Paid UriPatterns) are
+    # grouped; static assets, config files (e.g. /main.js) and the SeqViewer root
+    # keep their full URI, so a request for one cannot fill the key that a paid view
+    # later checks. Each key is itself a paid-view URL ("https://<host>/?action=" for
+    # SeqViewer, "https://<host>/" for JBrowse 2), so no ungrouped URI can equal it.
+    # http, https and scheme-less URLs of one host share one key.
+    GROUPED_TOOL_VIEWS = re.compile(r'''
+        ^(?:https?://)?
+         (?:(?P<seqviewer>seqviewer(?:-test)?\.arabidopsis\.org)(?=/(?:servlets/sv)?\?action=)
+           |(?P<jbrowse2>jbrowse2(?:-sandbox)?\.arabidopsis\.org)(?=(?:/(?:index\.html)?)?(?:[?\#]|$)))
+        ''', re.VERBOSE)
+
     @staticmethod
     def get_filtered_uri(full_uri):
-        # if the full_uri contains /Araport11/tracks.conf, return "<base_uri>/Araport11/tracks.conf"
-        # otherwise, return the full uri
-        sub_checks = ['/Araport11/tracks.conf', 'http://seqviewer-test.arabidopsis.org/', 'http://seqviewer.arabidopsis.org/', '/servlets/mapper', '/cgi-bin/gb2/gbrowse/', '/api/search/annotation']
+        # Returns the key used for the 24-hour "already paid" cache (UserTrackPages):
+        # - SeqViewer views collapse to "https://<host>/?action=", JBrowse 2 views
+        #   to "https://<host>/"
+        # - URLs containing one of sub_checks collapse to "<base_uri><sub_check>",
+        #   e.g. "<base_uri>/Araport11/tracks.conf"
+        # - otherwise, the full uri
+        tool_view = SubscriptionControl.GROUPED_TOOL_VIEWS.match(full_uri)
+        if tool_view:
+            if tool_view.group('seqviewer'):
+                return 'https://' + tool_view.group('seqviewer') + '/?action='
+            return 'https://' + tool_view.group('jbrowse2') + '/'
+        sub_checks = ['/Araport11/tracks.conf', '/servlets/mapper', '/cgi-bin/gb2/gbrowse/', '/api/search/annotation']
         for sub_check in sub_checks:
             if sub_check in full_uri:
                 base_path = full_uri.split(sub_check)[0]  # Remove everything after 'sub_check'
