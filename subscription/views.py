@@ -39,6 +39,7 @@ from django.conf import settings
 from django.core.mail import send_mail
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from django.shortcuts import get_object_or_404
@@ -1296,21 +1297,21 @@ class Decrement(APIView):
 
         units_required = get_usage_units(complete_uri, partner_id)
 
-        try:
-            user_bucket = UserBucketUsage.objects.get(partyId_id=party_id)
-            # logger.info("Decrement:user bucket " + str(party_id) + "remaining units are " + str(user_bucket.remaining_units))
-            if user_bucket.remaining_units >= units_required:
-                user_bucket.remaining_units -= units_required
-                user_bucket.save()
-                logger.info("Successfully decremented remaining units")
-                return Response({"message": "Successfully decremented remaining units"})
-            else:
-                logger.info("No remaining units to decrement")
-                return Response({"message": "No remaining units to decrement"})
-
-        except UserBucketUsage.DoesNotExist:
+        buckets = UserBucketUsage.objects.filter(partyId_id=party_id)
+        if not buckets.exists():
             logger.info("Error: User bucket usage not found")
             return Response({"error": "User bucket usage not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        # POL-327: subtract in a single UPDATE, so pages that load several paid URLs at
+        # once (e.g. a PhyloGenes tree) are each charged. Reading, subtracting and
+        # saving let parallel requests write the same balance and lose all but one charge.
+        decremented = buckets.filter(remaining_units__gte=units_required).update(
+            remaining_units=F('remaining_units') - units_required)
+        if decremented:
+            logger.info("Successfully decremented remaining units")
+            return Response({"message": "Successfully decremented remaining units"})
+        logger.info("No remaining units to decrement")
+        return Response({"message": "No remaining units to decrement"})
         
 decrement = Decrement.as_view()
 

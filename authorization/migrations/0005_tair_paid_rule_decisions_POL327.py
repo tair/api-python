@@ -9,6 +9,10 @@
   The key is the experiment name, not a number. Units are copied from the Locus
   detail rule when it has a PremiumUsageUnits row; otherwise none is added and the
   default of 1 applies, as for the other detail pages.
+- Subscriber data files: each release folder also has an original_files/ subfolder
+  with the same files, and the rules (which require the file directly under
+  TAIR_Data_<date>/) left those copies free. Each TAIR Paid subscriber file rule
+  now also accepts an original_files/ folder before the file name.
 
 Rows are found by their pattern text, not by id. Only the TAIR Paid AccessRules are
 deleted; the UriPattern rows stay (other rules may use them), like pattern 225
@@ -19,6 +23,9 @@ the forward step printed:
 - "Removed AccessRule N (patternId P)": insert a TAIR Paid AccessRule for patternId P.
 - "Added microarrayexperiment rule, patternId N": delete row N with its AccessRule
   and any PremiumUsageUnits row.
+- "patternId N: updated": take ORIGINAL_FILES out of row N's pattern.
+- "patternId N: ... moved to new patternId M": point the TAIR Paid AccessRules on
+  row M back to row N, then delete row M and its PremiumUsageUnits.
 """
 from __future__ import print_function, unicode_literals
 
@@ -36,6 +43,10 @@ REMOVED_PATTERNS = [
 MICROARRAY_EXPERIMENT_PATTERN = r'api/detail/microarrayexperiment\?key='
 # Units follow the Locus detail page rule
 LOCUS_DETAIL_PATTERN = r'api/detail/locus\?key=\d+'
+
+# Subscriber data file rules start with this text; the file name follows
+SUBSCRIBER_FOLDER = r'api/download-files/download\?filePath=Subscriber_Data_Releases(?:%2F|/)TAIR_Data_\d+(?:%2F|/)'
+ORIGINAL_FILES = r'(?:original_files(?:%2F|/))?'
 
 
 def tair_paid_setup(apps):
@@ -60,6 +71,39 @@ def remove_rules(apps):
         for rule_id, pattern_id in rules:
             print('    Removed AccessRule %d (patternId %d)' % (rule_id, pattern_id))
         tair_paid_rules(apps).filter(accessRuleId__in=[rule_id for rule_id, _ in rules]).delete()
+
+
+def fix_pattern(apps, row, new):
+    """Point the TAIR Paid rules of UriPattern `row` at the text `new`, as in 0004.
+
+    A row that only TAIR Paid rules use is updated in place. A row that other rules
+    also use is left as it is for them: the TAIR Paid rules move to a copy with the
+    new text and a copy of the row's PremiumUsageUnits.
+    """
+    UriPattern = apps.get_model('authorization', 'UriPattern')
+    AccessRule = apps.get_model('authorization', 'AccessRule')
+    PremiumUsageUnits = apps.get_model('subscription', 'PremiumUsageUnits')
+    paid_rule_ids = list(tair_paid_rules(apps).filter(patternId=row).values_list('accessRuleId', flat=True))
+    if not AccessRule.objects.filter(patternId=row).exclude(accessRuleId__in=paid_rule_ids).exists():
+        UriPattern.objects.filter(patternId=row.patternId).update(pattern=new)
+        return 'updated'
+    copy = UriPattern.objects.create(pattern=new, redirectUri=row.redirectUri)
+    AccessRule.objects.filter(accessRuleId__in=paid_rule_ids).update(patternId=copy)
+    for units in PremiumUsageUnits.objects.filter(pattern_object=row):
+        PremiumUsageUnits.objects.create(pattern_object=copy, units_consumed=units.units_consumed)
+    return 'shared with other rules, TAIR Paid rules moved to new patternId %d' % copy.patternId
+
+
+def accept_original_files(apps):
+    UriPattern = apps.get_model('authorization', 'UriPattern')
+    rows = [row for row in UriPattern.objects.filter(
+                patternId__in=tair_paid_rules(apps).values('patternId'),
+                pattern__startswith=SUBSCRIBER_FOLDER)
+            if not row.pattern.startswith(SUBSCRIBER_FOLDER + ORIGINAL_FILES)]
+    print('  Subscriber file rules to accept original_files/: %d' % len(rows))
+    for row in rows:
+        new = SUBSCRIBER_FOLDER + ORIGINAL_FILES + row.pattern[len(SUBSCRIBER_FOLDER):]
+        print('    patternId %d: %s -> %s' % (row.patternId, fix_pattern(apps, row, new), new))
 
 
 def locus_detail_units(apps):
@@ -98,6 +142,7 @@ def forwards(apps, schema_editor):
     # Checked before any change, so a units conflict leaves the database as it was
     units = locus_detail_units(apps) if add_microarray else None
     remove_rules(apps)
+    accept_original_files(apps)
     if add_microarray:
         add_microarray_experiment_rule(apps, units)
     else:
